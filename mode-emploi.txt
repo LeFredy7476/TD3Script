@@ -1,0 +1,12 @@
+sudo nano /tmp/enable_dvwa_https.sh
+# coller le contenu ci-dessus, sauvegarder
+sudo chmod +x /tmp/enable_dvwa_https.sh
+sudo /tmp/enable_dvwa_https.sh
+
+Test
+curl -k https://<IP_DVWA>/dvwa
+
+Pour retier ssl
+sudo a2dissite dvwa-ssl
+sudo rm -rf /etc/ssl/dvwa
+sudo systemctl reload apache2

@@ -1,0 +1,149 @@
+#!/bin/bash
+
+# enable_dvwa_https.sh
+
+# Automatisation : génération d'un certificat auto-signé et activation d'un VirtualHost SSL pour DVWA (Apache2)
+
+# Usage : exécuter en root sur la VM Metasploitable2 (Debian/Ubuntu-like)
+
+# IMPORTANT : script pédagogique — adapté aux environnements de labo. Ne pas l'utiliser tel quel en production.
+
+set -e
+
+if [ "$(id -u)" -ne 0 ]; then
+echo "Ce script doit être exécuté en root. Réessayez avec sudo ou en tant que root."
+exit 1
+fi
+
+SSL_DIR="/etc/ssl/dvwa"
+VHOST="/etc/apache2/sites-available/dvwa-ssl.conf"
+DOCUMENT_ROOT="/var/www/html/dvwa"
+
+echo
+echo "=== enable_dvwa_https.sh : démarrage ==="
+echo "Vérification de l'existence d'Apache et du DocumentRoot DVWA..."
+
+# Vérification Apache
+
+if command -v apache2ctl >/dev/null 2>&1; then
+echo "Apache détecté : apache2ctl"
+elif command -v httpd >/dev/null 2>&1; then
+echo "Apache détecté : httpd"
+else
+echo "Apache non trouvé. Installez apache2 (ou httpd) et DVWA avant d'exécuter le script."
+exit 2
+fi
+
+# Vérifier DocumentRoot (ajuster si nécessaire)
+
+if [ ! -d "$DOCUMENT_ROOT" ]; then
+echo "DocumentRoot par défaut non trouvé : $DOCUMENT_ROOT"
+echo "Essayez /var/www/dvwa ou adaptez la variable DOCUMENT_ROOT dans le script."
+if [ -d "/var/www/dvwa" ]; then
+DOCUMENT_ROOT="/var/www/dvwa"
+echo " -> Basculé sur $DOCUMENT_ROOT"
+else
+echo "Impossible de localiser DVWA. Arrêt."
+exit 3
+fi
+fi
+
+echo "DocumentRoot : $DOCUMENT_ROOT"
+
+# Création du répertoire des certificats
+
+mkdir -p "$SSL_DIR"
+cd "$SSL_DIR"
+
+echo
+echo "Génération de la clé privée RSA 2048 bits..."
+openssl genrsa -out dvwa-selfsigned.key 2048
+
+echo "Génération du CSR (Certificate Signing Request)..."
+openssl req -new -key dvwa-selfsigned.key -out dvwa-selfsigned.csr 
+-subj "/C=CA/ST=QC/L=Ville/O=Cegep/OU=TI/CN=dvwa.local"
+
+echo "Génération du certificat auto-signé (valide 730 jours)..."
+openssl x509 -req -days 730 -in dvwa-selfsigned.csr -signkey dvwa-selfsigned.key -out dvwa-selfsigned.crt
+
+# Permissions
+
+chmod 600 dvwa-selfsigned.key
+chown root:root dvwa-selfsigned.key dvwa-selfsigned.crt dvwa-selfsigned.csr
+
+echo "Certificat et clé générés dans : $SSL_DIR"
+ls -l "$SSL_DIR"
+
+# Création du VirtualHost SSL Apache
+
+echo
+echo "Création du VirtualHost Apache pour HTTPS : $VHOST"
+
+cat > "$VHOST" <<EOF
+<VirtualHost *:443>
+ServerName dvwa.local
+DocumentRoot $DOCUMENT_ROOT
+
+```
+SSLEngine on
+SSLCertificateFile $SSL_DIR/dvwa-selfsigned.crt
+SSLCertificateKeyFile $SSL_DIR/dvwa-selfsigned.key
+
+<Directory $DOCUMENT_ROOT>
+    Options Indexes FollowSymLinks
+    AllowOverride All
+    Require all granted
+</Directory>
+
+# En-têtes de sécurité simples (pédagogique)
+Header always set X-Frame-Options "DENY"
+Header always set X-Content-Type-Options "nosniff"
+
+ErrorLog \${APACHE_LOG_DIR}/dvwa-ssl-error.log
+CustomLog \${APACHE_LOG_DIR}/dvwa-ssl-access.log combined
+```
+
+</VirtualHost>
+EOF
+
+# Activer modules et site
+
+echo
+echo "Activation des modules SSL et headers (si disponibles)..."
+a2enmod ssl || true
+a2enmod headers || true
+
+echo "Activation du site dvwa-ssl..."
+a2ensite dvwa-ssl || true
+
+# Optionnel : activer redirection HTTP -> HTTPS (décommenter si souhaité)
+# cat > /etc/apache2/sites-available/dvwa-redirect.conf <<'EOF'
+# <VirtualHost *:80>
+# ServerName dvwa.local
+# DocumentRoot $DOCUMENT_ROOT
+# RewriteEngine On
+# RewriteCond %{HTTPS} !=on
+# RewriteRule ^/?(.*) https://%{SERVER_NAME}/$1 [R=301,L]
+# </VirtualHost>
+
+# EOF
+
+# a2enmod rewrite || true
+
+# a2ensite dvwa-redirect || true
+
+# Reload Apache (plusieurs méthodes selon distribution)
+
+echo
+echo "Reload/restart Apache..."
+if command -v systemctl >/dev/null 2>&1; then
+systemctl reload apache2 || systemctl restart apache2 || service apache2 restart
+else
+service apache2 reload || service apache2 restart || /etc/init.d/apache2 restart
+fi
+
+echo
+echo "=== Terminé ==="
+echo "Test rapide : curl -k https://<IP_DVWA>/dvwa  (option -k pour ignorer le certificat auto-signé)"
+echo "Si vous voulez supprimer ce site SSL : a2dissite dvwa-ssl ; rm -rf $SSL_DIR ; systemctl reload apache2"
+exit 0
